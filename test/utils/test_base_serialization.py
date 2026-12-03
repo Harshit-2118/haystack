@@ -604,3 +604,32 @@ class TestErrorHandling:
                     "serialized_data": {"id": "not_an_integer", "name": "Test"},
                 }
             )
+
+
+class JsonFieldModel(pydantic.BaseModel):
+    value: pydantic.Json[list[int]]
+
+
+class NestedJsonFieldModel(pydantic.BaseModel):
+    value: JsonFieldModel
+
+
+class TimestampFieldModel(pydantic.BaseModel):
+    value: datetime
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        JsonFieldModel(value="[1,2]"),
+        NestedJsonFieldModel(value=JsonFieldModel(value="[1,2]")),
+        TimestampFieldModel(value=datetime(2024, 1, 2)),
+        CustomModel(id=1, name="control"),
+    ],
+    ids=["json-field", "nested-json-field", "datetime-field", "plain-model"],
+)
+def test_pydantic_model_survives_json_file_round_trip(value):
+    stored = json.loads(json.dumps(_serialize_value_with_schema(value)))
+    restored = _deserialize_value_with_schema(stored)
+    assert type(restored) is type(value)
+    assert restored == value
