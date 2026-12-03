@@ -5,8 +5,10 @@
 import json
 import logging
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
+import pydantic
 import pytest
 
 from haystack import component
@@ -892,3 +894,48 @@ class TestSnapshotSaveEnabled:
         assert exc_info.value.pipeline_snapshot is not None
         assert isinstance(exc_info.value.pipeline_snapshot.break_point, Breakpoint)
         assert exc_info.value.pipeline_snapshot.break_point.component_name == "comp2"
+
+
+class _JsonSnapshotModel(pydantic.BaseModel):
+    value: pydantic.Json[list[int]]
+
+
+class _NestedJsonSnapshotModel(pydantic.BaseModel):
+    value: _JsonSnapshotModel
+
+
+class _DatetimeSnapshotModel(pydantic.BaseModel):
+    value: datetime
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _JsonSnapshotModel(value="[1,2]"),
+        _NestedJsonSnapshotModel(value=_JsonSnapshotModel(value="[1,2]")),
+        _DatetimeSnapshotModel(value=datetime(2024, 1, 2)),
+    ],
+    ids=["json-field", "nested-json-field", "datetime-field"],
+)
+def test_resume_from_snapshot_file_preserves_pydantic_models(value, tmp_path, monkeypatch):
+    monkeypatch.setenv(HAYSTACK_PIPELINE_SNAPSHOT_SAVE_ENABLED, "true")
+
+    @component
+    class EchoModel:
+        @component.output_types(value=pydantic.BaseModel)
+        def run(self, value: pydantic.BaseModel) -> dict[str, pydantic.BaseModel]:
+            return {"value": value}
+
+    pipeline = Pipeline()
+    pipeline.add_component("echo", EchoModel())
+    expected = pipeline.run(data={"echo": {"value": value}})
+    with pytest.raises(BreakpointException, match="echo"):
+        pipeline.run(
+            data={"echo": {"value": value}},
+            break_point=Breakpoint(component_name="echo", snapshot_file_path=str(tmp_path)),
+        )
+    snapshot_files = list(tmp_path.glob("echo_*.json"))
+    assert len(snapshot_files) == 1
+    resumed = pipeline.run(data={}, pipeline_snapshot=load_pipeline_snapshot(snapshot_files[0]))
+    assert resumed == expected
+    assert type(resumed["echo"]["value"]) is type(value)
